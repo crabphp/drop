@@ -82,6 +82,8 @@ body.upload-screen { padding: 0; height: 100dvh; max-height: 100dvh; overflow: h
 .upload-item { padding-block: 21px; border-top: 1px solid var(--line); }
 .upload-item p { margin-bottom: 10px; }
 .upload-item progress { display: block; width: 100%; margin-block: 10px; accent-color: var(--accent); }
+.upload-item .actions { margin-top: 0; }
+.upload-item .actions button { padding: 0; }
 .upload-item .input-group { margin-top: 10px; }
 .sr-only { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .skip-link { position: absolute; top: -80px; left: 16px; padding: 5px 1ch; background: var(--bg); }
