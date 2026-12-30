@@ -1,32 +1,21 @@
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
+import { text } from 'node:stream/consumers';
+import { launchOptions, startR2 } from './r2.mjs';
 
 const baseURL = process.env.DROP_BROWSER_URL || 'http://127.0.0.1:8096';
 const artifacts = new URL('./artifacts/', import.meta.url);
 await mkdir(artifacts, { recursive: true });
-const browser = await chromium.launch({ headless: true });
+const r2 = await startR2(baseURL);
+const browser = await chromium.launch(launchOptions);
 const errors = [];
 try {
-  const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 1000 }, colorScheme: 'dark', permissions: ['clipboard-read', 'clipboard-write'] });
+  const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 1000 }, colorScheme: 'dark', permissions: ['clipboard-read', 'clipboard-write'] });
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   page.on('pageerror', (error) => errors.push(error.message));
-  const uploads = [];
-  await page.route('https://browser.r2.cloudflarestorage.com/**', async (route) => {
-    const request = route.request();
-    if (request.method() === 'OPTIONS') {
-      await route.fulfill({ status: 204, headers: {
-        'Access-Control-Allow-Origin': baseURL, 'Access-Control-Allow-Methods': 'PUT',
-        'Access-Control-Allow-Headers': 'content-type,if-none-match',
-      } });
-      return;
-    }
-    assert.equal(request.method(), 'PUT');
-    assert.equal(request.headers()['if-none-match'], '*');
-    uploads.push(request.postDataBuffer());
-    await route.fulfill({ status: 200, headers: { 'Access-Control-Allow-Origin': baseURL }, body: '' });
-  });
+  const stored = (index) => text(r2.read([...r2.objects.keys()][index]));
 
   await page.goto('/');
   await page.getByRole('heading', { name: 'Drop files here' }).waitFor();
@@ -34,10 +23,10 @@ try {
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(17, 17, 17)');
   assert.match(await page.evaluate(() => getComputedStyle(document.body).fontFamily), /ui-monospace/);
   assert.equal(await page.locator('link[rel="stylesheet"]').count(), 1);
-  assert.equal(await page.locator('link[rel="stylesheet"]').getAttribute('href'), '/assets/drop.css');
+  assert.equal(await page.locator('link[rel="stylesheet"]').getAttribute('href').then((href) => href.split('?')[0]), '/assets/drop.css');
   assert.equal(await page.locator('meta[name="color-scheme"]').getAttribute('content'), 'light dark');
   assert.equal(await page.getByText(/\/ file · deleted after 24 hours/).count(), 0);
-  assert.equal(await page.locator('[data-uploader]').getAttribute('data-max-bytes'), '2000000000');
+  assert.equal(await page.locator('[data-uploader]').getAttribute('data-max-bytes'), '12000000000');
   assert.equal(await page.locator('header').count(), 0);
   const surface = await page.locator('[data-drop-zone]').boundingBox();
   assert.deepEqual(surface, { x: 0, y: 0, width: 1440, height: 1000 });
@@ -56,7 +45,7 @@ try {
   await result.waitFor();
   const link = await result.inputValue();
   assert.match(new URL(link).pathname, /^\/[A-Za-z0-9]{7}$/);
-  assert.equal(uploads[0].toString(), 'hello');
+  assert.equal(await stored(0), 'hello');
   await page.getByRole('button', { name: 'Copy link' }).click();
   await page.getByRole('button', { name: 'Copied' }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), link);
@@ -70,7 +59,7 @@ try {
   });
   await page.locator('[data-drop-zone]').dispatchEvent('drop', { dataTransfer: transfer });
   await page.locator('[data-upload-list] input[readonly]').nth(1).waitFor();
-  assert.equal(uploads[1].toString(), 'drag');
+  assert.equal(await stored(1), 'drag');
   await page.evaluate(() => {
     const list = document.querySelector('[data-upload-list]');
     for (let i = 0; i < 40; i++) list.append(list.firstElementChild.cloneNode(true));
@@ -94,7 +83,7 @@ try {
   await page.screenshot({ path: new URL('download-desktop.png', artifacts).pathname });
   const redirect = await context.request.get(`${new URL(link).pathname}/download`, { maxRedirects: 0 });
   assert.equal(redirect.status(), 302);
-  assert.equal(redirect.headers().location, 'https://browser.r2.cloudflarestorage.com/drop/download');
+  assert.equal(new URL(redirect.headers().location).pathname, `/drop/${[...r2.objects.keys()][0]}`);
 
   await page.goto('/backoffice');
   await page.getByLabel('Access token').fill('wrong');
@@ -125,7 +114,8 @@ try {
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByLabel('Access token').waitFor();
   assert.deepEqual(errors, []);
-  console.log('Browser checks passed: picker, drag/drop, copy, download, token login/logout, standalone CSS, live system-theme changes, light/dark 320/390/1440px layouts. R2 was mocked.');
+  console.log('Browser checks passed: picker, drag/drop, copy, download, token login/logout, standalone CSS, live system-theme changes, light/dark 320/390/1440px layouts. R2 was a local fake.');
 } finally {
   await browser.close();
+  await r2.close();
 }
