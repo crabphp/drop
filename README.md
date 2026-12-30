@@ -5,7 +5,7 @@ Minimal, anonymous file sharing. Drop a file, get a short link, and it is gone a
 - No accounts. Drag files anywhere on the page, or pick them.
 - Short links: `https://your.domain/hQu7jK9`, seven random letters and digits.
 - Files expire 24 hours after upload. A scheduled task deletes them from storage.
-- Up to 2 GB per file. Files go straight from the browser to a **private** Cloudflare R2 bucket; your server never handles the bytes.
+- Up to 12 GB per file, with resumable uploads and downloads. Files go straight from the browser to a **private** Cloudflare R2 bucket; your server never handles the bytes.
 - A password-protected backoffice at `/backoffice` lists current files. It is linked nowhere.
 - Light and dark mode follow the visitor's device.
 
@@ -78,17 +78,19 @@ Browsers upload directly to R2, so the bucket must accept requests from your sit
 
 Each origin must match `APP_URL` exactly: scheme, host and port. Remove the local one in production if you don't need it.
 
+`"ExposeHeaders": ["ETag"]` is required: files over 100 MB go up in parts, and the browser must read each part's `ETag` to join them. Without it these uploads stop with a message that names this rule. Cloudflare can take up to 30 seconds to apply a changed rule.
+
 ### 5. Check the connection
 
 ```sh
 php scripts/check-r2.php
 ```
 
-It uploads a tiny test object, reads it back, checks overwrite protection and CORS, then deletes it. It never prints credentials or signed URLs.
+It uploads a tiny test object and one of 5 MiB in two parts, checks sizes, overwrite protection and CORS (with the exposed `ETag`), then deletes both. It never prints credentials or signed URLs.
 
 ### 6. Optional: a lifecycle safety net
 
-Add a lifecycle rule on the bucket that deletes objects under `files/` after **2 days**. Drop deletes files itself after 24 hours; this only catches anything left behind if the scheduler was down for a long time.
+Add a lifecycle rule on the bucket for the prefix `files/` that deletes objects after **3 days** and aborts incomplete multipart uploads after **2 days**. Drop does both itself, much earlier; this only catches anything left behind if the scheduler was down for a long time. Do not choose less than 2 days for either: an upload may take a day, and the file is then shared for another.
 
 ## Configuration
 
@@ -103,8 +105,8 @@ All settings live in `.env`. See [`.env.example`](.env.example).
 | `R2_BUCKET` | `drop` | Bucket name |
 | `R2_ACCESS_KEY_ID` | | API token's access key |
 | `R2_SECRET_ACCESS_KEY` | | API token's secret |
-| `MAX_FILE_BYTES` | `2000000000` | Largest file, in bytes (2 GB). R2 accepts at most 5 GB in one upload. |
-| `MAX_STORED_BYTES` | `10737418240` | Total storage Drop may use at once (10 GiB), counting files not yet cleaned up |
+| `MAX_FILE_BYTES` | `12000000000` | Largest file, in bytes (12 GB). At most 1000000000000 (1 TB). |
+| `MAX_STORED_BYTES` | `53687091200` | Total storage Drop may use at once (50 GiB), counting uploads under way and files not yet cleaned up. At least `MAX_FILE_BYTES`. |
 | `SERVER_ADDRESS` | `tcp://127.0.0.1:8080` | Where the app listens |
 
 Generate a strong admin token with:
@@ -189,6 +191,8 @@ sudo -u drop php cua migrate
 sudo systemctl restart drop
 ```
 
+**From a version with the 2 GB limit:** the limits in your `.env` stay as they are, so set `MAX_FILE_BYTES=12000000000` and `MAX_STORED_BYTES=53687091200` there (the app does not start when the second is smaller than the first), and check that the bucket's CORS policy has `"ExposeHeaders": ["ETag"]`. The migration only adds two empty columns: shared files and uploads under way continue. Then run `php scripts/check-r2.php`.
+
 Restart the service after any change to `.env`. Logs: `journalctl -u drop -f`.
 
 ### Backups
@@ -210,16 +214,25 @@ php cua drop:cleanup
 php cua schedule:list
 ```
 
-It deletes expired files from R2 first, then from SQLite, so a failed deletion is retried on the next run. It also clears abandoned uploads, old sessions and old rate-limit counters.
+It deletes expired files from R2 first, then from SQLite, so a failed deletion is retried on the next run. It also aborts unfinished uploads at R2, so that no paid parts stay behind, and clears old sessions and old rate-limit counters.
 
 Links stop working at exactly 24 hours even if cleanup is late: every page and download checks the expiry time itself.
 
 ## How it works
 
-1. The browser asks `POST /api/uploads` for a slot. The server reserves the size and returns a signed R2 upload URL valid for one hour.
-2. The browser uploads the file straight to R2. The signature fixes the exact size, and the upload cannot overwrite an existing object.
-3. The browser calls `POST /api/uploads/{id}/complete`. The server checks the object in R2 really has the expected size, then starts the 24-hour clock and returns the link.
-4. Visiting the link shows the file name, size and time left. **Download** redirects to a signed R2 URL that lasts at most 60 seconds and never past the file's expiry.
+1. The browser asks `POST /api/uploads` for a slot, and the server reserves the size. The browser then uploads straight to R2:
+   - **Up to 100 MB:** one signed URL, valid for one hour. The signature fixes the exact size, and the upload cannot overwrite an existing object.
+   - **Larger:** a multipart upload in parts of 16 to 64 MiB (larger still above 67 GB), four at a time. The browser gets signed URLs for up to eight parts per request, each valid for one hour and for exactly that part's length. A part that fails is sent again after a pause, with a new URL.
+2. The browser calls `POST /api/uploads/{id}/complete`, for a large file with the `ETag` of every part. The server has R2 join the parts, checks the object in R2 really has the expected size, then starts the 24-hour clock and returns the link.
+3. Visiting the link shows the file name, size and time left. **Download** redirects to a signed R2 URL that works until the file expires, never longer, so that a broken download can resume (R2 supports `Range`).
+
+### Time limits
+
+- **Large uploads may take 24 hours**, so 12 GB need a line of 1.2 Mbit/s on average. An upload is given up earlier when the browser has asked for no part URLs for 3 hours; its reserved space is then free again.
+- **The 24 hours of sharing count from the completed upload**, not from its start.
+- **After a reload or a lost connection**, choosing the same file again in the same browser continues where it stopped, within those limits. For this the browser keeps the upload's ID, token and ETags in `localStorage` until the upload ends.
+- **Cancel** aborts a large upload at R2 at once. The space of a cancelled small one stays reserved until its URL has expired.
+- A download still running when the file expires may be cut off by the cleanup.
 
 Storage keys are random and unrelated to the link or the file name.
 
