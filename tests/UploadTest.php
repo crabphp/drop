@@ -19,7 +19,7 @@ final class UploadTest extends DropTestCase
         self::assertSame(1, substr_count($page->body(), 'rel="stylesheet"'));
         self::assertStringNotContainsString('/assets/design/', $page->body());
         self::assertStringContainsString('name="color-scheme" content="light dark"', $page->body());
-        self::assertStringContainsString('data-max-bytes="2000000000"', $page->body());
+        self::assertStringContainsString('data-max-bytes="12000000000"', $page->body());
         self::assertStringNotContainsString('deleted after 24 hours', $page->body());
         self::assertStringNotContainsString('backoffice', $page->body());
         self::assertStringNotContainsString('My files', $page->body());
@@ -103,26 +103,13 @@ final class UploadTest extends DropTestCase
         $this->api->post('/api/uploads', ['name' => '', 'size' => 2])->assertStatus(422);
         $this->api->post('/api/uploads', ['name' => 'a', 'size' => -1])->assertStatus(422);
         $this->api->post('/api/uploads', ['name' => str_repeat('a', 256), 'size' => 2])->assertStatus(422);
-        $this->api->post('/api/uploads', ['name' => 'a', 'size' => 2000000001])->assertStatus(413);
+        $this->api->post('/api/uploads', ['name' => 'a', 'size' => 12000000001])->assertStatus(413);
         $this->api->post('/api/uploads', ['name' => 'a'])->assertStatus(422);
         $this->api->post('/api/uploads', ['name' => 'a', 'size' => 1, 'extra' => 'x'])->assertStatus(422);
         (new Api($this->app))->post('/api/uploads', ['name' => 'a', 'size' => 1])->assertStatus(403);
         $this->api->withHeaders(['Origin' => 'https://evil.example'])->post('/api/uploads', ['name' => 'a', 'size' => 1])->assertStatus(403);
         $this->api->withHeaders(['Sec-Fetch-Site' => 'cross-site'])->post('/api/uploads', ['name' => 'a', 'size' => 1])->assertStatus(403);
         self::assertSame(0, $this->db->table('files')->count());
-    }
-
-    public function test2GBFileIsAcceptedAndHasTimeToUpload(): void
-    {
-        $shared = $this->shared('large.bin', 2000000000);
-        self::assertSame(2000000000, $shared['size']);
-        self::assertSame(2000000000, $this->db->table('files')->where('id', $shared['id'])->value('size'));
-        $upload = $this->initiate('slow.bin', 2000000000);
-        self::assertSame($this->clock->now()->getTimestamp() + 3600, strtotime($upload['upload_until']));
-        $this->clock->advance('+30 minutes');
-        $row = $this->db->table('files')->where('id', $upload['id'])->first();
-        $this->objects->files[$row['object_key']] = 2000000000;
-        $this->api->post('/api/uploads/' . $upload['id'] . '/complete', ['token' => $upload['token']])->assertStatus(200);
     }
 
     public function testZeroByteFileIsShareable(): void

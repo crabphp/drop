@@ -81,6 +81,13 @@ final readonly class Pages
         return $minutes >= 60 ? intdiv($minutes, 60) . 'h ' . ($minutes % 60) . 'm' : $minutes . 'm';
     }
 
+    /** Changes with the script or the stylesheet, so that no browser or proxy keeps an old one after an update. */
+    private static function version(): string
+    {
+        $assets = dirname(__DIR__) . '/public/assets/';
+        return substr(hash('sha256', hash_file('sha256', $assets . 'drop.js') . hash_file('sha256', $assets . 'drop.css')), 0, 12);
+    }
+
     private static function escape(string $value): string
     {
         return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
@@ -103,6 +110,7 @@ final readonly class Pages
     private function page(string $title, string $content, int $status = 200, bool $wide = false, bool $fullscreen = false): Response
     {
         return Response::html($this->template('layout', [
+            'version' => self::version(),
             'title' => self::escape($title), 'content' => $content,
             'width' => $fullscreen ? 'full' : ($wide ? 'wide' : ''),
             'body_class' => $fullscreen ? 'upload-screen' : '',

@@ -18,6 +18,8 @@ final readonly class Readiness
             foreach (['files', 'admin_sessions', 'rate_limits'] as $table) {
                 $this->db->table($table)->limit(1)->get();
             }
+            // Also fails when the migration for uploads in parts has not run.
+            $this->db->first('SELECT upload_id, part_size FROM files LIMIT 1');
             $database = true;
         } catch (\Throwable) {
             $database = false;
